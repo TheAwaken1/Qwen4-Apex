@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qwen4 Apex Metrics</title>
+  <style>
+    :root { color-scheme: dark; font: 14px system-ui, sans-serif; background: #0b0d11; color: #e6e9ef; }
+    body { margin: 0; padding: clamp(16px, 4vw, 28px); }
+    main { max-width: 920px; margin: auto; }
+    header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+    h1 { margin: 0; font-size: 21px; }
+    h2 { font-size: 15px; margin: 0 0 14px; }
+    #status, dt, #gpu-detail { color: #a2aaba; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 10px; margin: 16px 0; }
+    dl div, section { background: #13161d; border: 1px solid #282d37; border-radius: 12px; padding: 14px; }
+    dt { font-size: 12px; }
+    dd { margin: 5px 0 0; font-size: 20px; font-variant-numeric: tabular-nums; }
+    section { margin: 10px 0; }
+    .usage-header { align-items: center; }
+    .usage-header h2 { margin: 0; }
+    .usage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .usage-actions button { font: inherit; color: inherit; background: #1d2330; border: 1px solid #354055; border-radius: 6px; padding: 5px 9px; }
+    .usage-actions button:disabled { opacity: .55; }
+    #usage-note { color: #a2aaba; margin: 8px 0 0; }
+    #usage-totals { margin-bottom: 0; }
+    progress { display: block; width: 100%; margin: 8px 0; accent-color: #87a7ff; }
+    #trend { display: block; width: 100%; height: 110px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Live metrics</h1><span id="status" role="status">Connecting…</span></header>
+    <dl>
+      <div><dt>Prefill</dt><dd id="prefill">—</dd></div>
+      <div><dt id="decode-label">Decode</dt><dd id="decode">—</dd></div>
+      <div><dt>Context in slot</dt><dd id="slot-context">—</dd></div>
+      <div><dt>Context high-water mark</dt><dd id="context">—</dd></div>
+      <div><dt>Active / queued</dt><dd id="requests">—</dd></div>
+    </dl>
+    <section aria-labelledby="usage-heading">
+      <header class="usage-header">
+        <h2 id="usage-heading">Token totals</h2>
+        <div class="usage-actions">
+          <button type="button" id="track-usage" disabled>Track from now</button>
+          <button type="button" id="clear-usage" hidden>Show server totals</button>
+        </div>
+      </header>
+      <p id="usage-note">Includes all clients, continuations, and summaries processed by this server.</p>
+      <dl id="usage-totals">
+        <div><dt>New prompt tokens</dt><dd id="prompt">—</dd></div>
+        <div><dt>Reused prompt tokens</dt><dd id="cached">—</dd></div>
+        <div><dt>Generated tokens</dt><dd id="generated">—</dd></div>
+        <div><dt>Total tokens</dt><dd id="total">—</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Decode throughput history</h2>
+      <canvas id="trend" aria-label="Recent decode throughput in tokens per second"></canvas>
+    </section>
+    <section>
+      <h2 id="gpu">GPU</h2>
+      <label for="vram">VRAM</label>
+      <progress id="vram" max="100" value="0"></progress>
+      <div id="gpu-detail">Waiting for GPU readings…</div>
+    </section>
+  </main>
+  <script>
+    const byId = id => document.getElementById(id);
+    const format = (value, precision = 0) => Number.isFinite(value)
+      ? value.toLocaleString(undefined, { maximumFractionDigits: precision }) : "—";
+    const samples = [];
+    let previousSlot;
+    const usageStorageKey = "qwen4-usage-baseline";
+    const tokenCounters = {
+      prompt: "prompt_tokens_total",
+      cached: "prompt_tokens_cached_total",
+      generated: "tokens_predicted_total"
+    };
+    let baseline;
+    let currentUsage;
+    let serverIdle = false;
+    try { baseline = JSON.parse(sessionStorage.getItem(usageStorageKey)); } catch {}
+
+    function setBaseline(value) {
+      baseline = value;
+      try {
+        if (value) sessionStorage.setItem(usageStorageKey, JSON.stringify(value));
+        else sessionStorage.removeItem(usageStorageKey);
+      } catch {}
+    }
+
+    function renderUsage() {
+      if (baseline && (!currentUsage || baseline.startedAt !== currentUsage.startedAt
+        || Object.keys(tokenCounters).some(key => !Number.isFinite(baseline[key]) || currentUsage[key] < baseline[key]))) {
+        setBaseline(null);
+      }
+      byId("track-usage").disabled = !serverIdle || !currentUsage;
+      byId("track-usage").textContent = baseline ? "Reset tracking" : "Track from now";
+      byId("clear-usage").hidden = !baseline;
+      const scope = baseline
+        ? `Since ${new Date(baseline.markedAt).toLocaleTimeString()}`
+        : "Since model start";
+      byId("usage-note").textContent = `${scope} · All clients, including continuations and summaries. Reused prompt tokens count each time they appear.`;
+      let total = 0;
+      for (const key of Object.keys(tokenCounters)) {
+        const value = currentUsage?.[key] - (baseline?.[key] ?? 0);
+        byId(key).textContent = format(value);
+        total += value;
+      }
+      byId("total").textContent = format(total);
+    }
+
+    byId("track-usage").addEventListener("click", () => {
+      if (!currentUsage || !serverIdle) return;
+      setBaseline({ ...currentUsage, markedAt: Date.now() });
+      renderUsage();
+    });
+    byId("clear-usage").addEventListener("click", () => {
+      setBaseline(null);
+      renderUsage();
+    });
+
+    function drawTrend() {
+      const graph = byId("trend");
+      const scale = devicePixelRatio || 1;
+      graph.width = graph.clientWidth * scale;
+      graph.height = graph.clientHeight * scale;
+      const ctx = graph.getContext("2d");
+      if (!samples.length) return;
+      const max = Math.max(1, ...samples);
+      ctx.strokeStyle = "#87a7ff";
+      ctx.lineWidth = 2 * scale;
+      ctx.beginPath();
+      samples.forEach((sample, index) => {
+        const x = 2 + index * (graph.width - 4) / Math.max(samples.length - 1, 1);
+        const y = graph.height - 2 - sample * (graph.height - 4) / max;
+        if (index) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+    }
+    async function refresh() {
+      try {
+        const [metricsResponse, statusResponse, slotsResponse] = await Promise.all([
+          fetch("/metrics", { signal: AbortSignal.timeout(6000) }),
+          fetch("/api/status", { signal: AbortSignal.timeout(6000) }),
+          fetch("/slots", { signal: AbortSignal.timeout(6000) })
+        ]);
+        const status = await statusResponse.json();
+        if (!metricsResponse.ok || !status.ready) throw new Error("Waiting for llama-server");
+        const metrics = new Map();
+        for (const line of (await metricsResponse.text()).split("\n")) {
+          const match = /^llamacpp:([^ {]+)(?:\{[^}]*\})?\s+(\S+)/.exec(line);
+          if (match) metrics.set(match[1], Number(match[2]));
+        }
+        const get = name => metrics.get(name);
+        const slots = slotsResponse.ok ? await slotsResponse.json() : [];
+        const slot = slots.find(item => item.is_processing);
+        const tokens = slot?.next_token?.[0]?.n_decoded;
+        const now = performance.now();
+        let liveDecode;
+        if (slot && Number.isFinite(tokens) && tokens > 0) {
+          if (previousSlot?.task === slot.id_task && tokens >= previousSlot.tokens) {
+            liveDecode = (tokens - previousSlot.tokens) * 1000 / (now - previousSlot.time);
+          }
+          previousSlot = { task: slot.id_task, tokens, time: now };
+        } else {
+          previousSlot = undefined;
+        }
+        const predictionSeconds = get("tokens_predicted_seconds_total");
+        const averageDecode = predictionSeconds > 0 ? get("tokens_predicted_total") / predictionSeconds : undefined;
+        const averagePrefill = get("prompt_seconds_total") > 0
+          ? get("prompt_tokens_total") / get("prompt_seconds_total") : undefined;
+        byId("status").textContent = status.model + " · Online";
+        const prefill = get("prompt_tokens_seconds") || averagePrefill;
+        byId("prefill").textContent = Number.isFinite(prefill) ? format(prefill, 1) + " tok/s" : "—";
+        if (slot && !tokens && slot.n_prompt_tokens > 0) {
+          const processed = (slot.n_prompt_tokens_processed || 0) + (slot.n_prompt_tokens_cache || 0);
+          const percentage = Math.min(100, Math.floor(processed / slot.n_prompt_tokens * 100));
+          byId("prefill").textContent = percentage + "%";
+        }
+        const decode = slot ? liveDecode : averageDecode;
+        byId("decode-label").textContent = slot ? "Decode · live" : "Decode · server average";
+        byId("decode").textContent = Number.isFinite(decode) ? format(decode, 1) + " tok/s" : "—";
+        const counters = Object.fromEntries(Object.entries(tokenCounters).map(([key, name]) => [key, get(name)]));
+        currentUsage = Number.isFinite(status.startedAt) && Object.values(counters).every(Number.isFinite)
+          ? { ...counters, startedAt: status.startedAt } : undefined;
+        serverIdle = get("requests_processing") === 0 && get("requests_deferred") === 0 && !slot;
+        renderUsage();
+        const slotContext = (slot || slots[0])?.n_prompt_tokens;
+        byId("slot-context").textContent = Number.isFinite(slotContext)
+          ? format(slotContext) + " / " + format(status.context) : "—";
+        byId("context").textContent = format(get("n_tokens_max")) + " / " + format(status.context);
+        byId("requests").textContent = format(get("requests_processing")) + " / " + format(get("requests_deferred"));
+        if (Number.isFinite(liveDecode)) {
+          samples.push(liveDecode);
+          if (samples.length > 60) samples.shift();
+          drawTrend();
+        }
+        const gpu = status.gpu[0];
+        byId("gpu").textContent = gpu?.name || "GPU";
+        byId("vram").value = gpu?.total ? Math.min(100, gpu.used * 100 / gpu.total) : 0;
+        byId("gpu-detail").textContent = gpu
+          ? `${format(gpu.used)} / ${format(gpu.total)} MiB · ${format(gpu.load)}% utilization · ${format(gpu.temperature)} °C`
+          : "GPU readings unavailable";
+      } catch (error) {
+        previousSlot = undefined;
+        serverIdle = false;
+        byId("track-usage").disabled = true;
+        byId("status").textContent = error.message;
+      } finally {
+        setTimeout(refresh, 1000);
+      }
+    }
+    window.addEventListener("resize", drawTrend);
+    refresh();
+  </script>
+</body>
+</html>

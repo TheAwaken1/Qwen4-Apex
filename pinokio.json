@@ -1,0 +1,8 @@
+{
+  "title": "Qwen4 Apex",
+  "description": "Qwen4-35B-A3B with browser chat, vision, Canvas, Hermes, and live metrics on NVIDIA CUDA.",
+  "icon": "icon.png",
+  "platform": ["win32", "linux"],
+  "arch": ["x64"],
+  "gpu": ["nvidia"]
+}
