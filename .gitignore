@@ -13,3 +13,4 @@ venv
 /QWEN.md
 /SPEC.md
 /app/data/
+/app/chat-history/

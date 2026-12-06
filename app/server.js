@@ -6,6 +6,7 @@ const readline = require("node:readline")
 const { setTimeout: delay } = require("node:timers/promises")
 const { promisify } = require("node:util")
 const { extractDocument } = require("./extract")
+const { chatId, createHistory, maxChatBytes } = require("./history")
 const { discoverHermes, buildYamlSnippet, connectHermes, disconnectHermes } = require("./hermes")
 const { model, data, models, modelFiles, runtime, resolveProfile, fitLargeProfile, resolveContext, serverArgs } = require("./profile")
 const { runtimeEnvironment, installModels, verifyGguf } = require("./setup")
@@ -90,8 +91,9 @@ function proxy(req, res, backendPort) {
   req.pipe(upstream)
 }
 
-async function createApp(backendPort, pinnedPort = 0, context = resolveContext()) {
+async function createApp(backendPort, pinnedPort = 0, context = resolveContext(), historyPath = path.join(__dirname, "chat-history")) {
   const startedAt = Date.now()
+  const history = createHistory(historyPath)
   const [chat, dashboard] = await Promise.all([
     fs.readFile(path.join(__dirname, "chat.html")),
     fs.readFile(path.join(__dirname, "dashboard.html"))
@@ -127,6 +129,34 @@ async function createApp(backendPort, pinnedPort = 0, context = resolveContext()
         ])
         await health?.body?.cancel().catch(() => {})
         return json(res, 200, { ready: health?.ok === true, model, context, startedAt, vision: true, gpu })
+      }
+      if (route === "/api/chats" || route.startsWith("/api/chats/")) {
+        const authority = req.headers.host || ""
+        const hostname = authority.replace(/:\d+$/, "")
+        const origin = req.headers.origin
+        if (!/^(?:127\.0\.0\.1|localhost|\[::1\]|\d+\.localhost)$/i.test(hostname) ||
+            req.headers["x-qwen4-history"] !== "1" ||
+            (origin && ![`http://${authority}`, `https://${authority}`].includes(origin))) {
+          return json(res, 403, { error: "Open Chat history on the local Apex page." })
+        }
+        if (req.method === "GET" && route === "/api/chats") return json(res, 200, await history.list())
+        const id = route.slice("/api/chats/".length)
+        if (!chatId.test(id)) return json(res, 404, { error: "Chat not found." })
+        if (req.method === "GET") {
+          const chat = await history.read(id)
+          return chat ? json(res, 200, chat) : json(res, 404, { error: "Chat not found." })
+        }
+        if (["PUT", "PATCH", "DELETE"].includes(req.method)) {
+          const limit = req.method === "PUT" ? maxChatBytes : 4096
+          if (Number(req.headers["content-length"]) > limit) {
+            return json(res, 413, { error: "This chat is too large to save. Start a new chat to keep saving messages." })
+          }
+          const body = await readJson(req, limit)
+          if (!body || !Number.isSafeInteger(body.revision) || body.revision < 0) {
+            return json(res, 400, { error: "Invalid chat revision." })
+          }
+          return json(res, 200, await history.change(id, req.method, body))
+        }
       }
       if (req.method === "POST" && route === "/api/extract") {
         const { filename, base64 } = await readJson(req, 30 * 1024 * 1024)
@@ -164,7 +194,7 @@ async function createApp(backendPort, pinnedPort = 0, context = resolveContext()
       }
       return json(res, 404, { error: "Route not found." })
     } catch (error) {
-      if (!res.destroyed) return json(res, 422, { error: error.message })
+      if (!res.destroyed) return json(res, error.status || 422, { error: error.message })
     }
   })
 }

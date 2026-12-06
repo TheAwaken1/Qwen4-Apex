@@ -37,9 +37,10 @@ The 12 GB preset was tested on an RTX 3060 running Linux at 32K context. The 16 
 
 ## Chat tools
 
-- The browser chat defaults to 15,000 output tokens per reply. Near the context limit, it summarizes earlier messages and continues an unfinished reply in a fresh window with the remaining output budget. The full transcript stays visible. The context indicator tracks the active window. You can change the output budget in **Settings**.
+- **History** reopens, renames, and deletes saved chats. **New Chat** starts a separate conversation. Apex saves sent messages, replies, the model's context summary, image previews, video keyframes, and extracted document text in `app/chat-history/`. Saved chats survive restarts and the Pinokio Reset action. Delete a chat from History to remove its local copy. Hermes Desktop manages its own history.
+- The browser chat defaults to 15,000 output tokens per generation pass. **Auto-continue** keeps an unfinished reply going, summarizes earlier messages when it needs a fresh context window, and asks the model to check for missing deliverables when it stops. You can stop a reply at any time. The full transcript stays visible, and the context indicator tracks the active window. Turn off **Auto-continue** in **Settings** to cap the full reply at the configured output limit.
 - Paste or drop images, attach a video to sample keyframes, and upload PDFs, DOCX, text, or code files. PDF extraction requires selectable text.
-- Use **Canvas** to preview, inspect, or download HTML and SVG generated in chat.
+- Use **Canvas** to preview, inspect, or download HTML and SVG generated in chat. If an inline preview reports a script error, Apex asks the local model for a complete replacement and relaunches it automatically. Repairs are saved in the chat.
 - Start Qwen4 with at least 64K context, then use **Connect Hermes** to add the running model and its context length to a selected Hermes profile. Reconnect after changing the context size so Hermes can plan compression. Leave the default-model box unchecked to keep your current model. Enable port pinning to keep the same API endpoint across launches. Before editing Hermes, the launcher saves a timestamped config backup.
 
 ## OpenAI-compatible API
