@@ -36,7 +36,7 @@
       position: relative;
     }
     body.dragging::after {
-      content: "Drop images, videos, PDFs, DOCX, or code files to attach";
+      content: "Drop images, videos, MP3s, PDFs, DOCX, or code files to attach";
       position: fixed;
       inset: 12px;
       background: rgba(15, 17, 21, 0.88);
@@ -775,7 +775,7 @@
         <div id="chat" class="chat-inner">
           <div class="empty-state" id="empty-state">
             <h2>Qwen4 Apex</h2>
-            <p>Type a message, paste a screenshot, or drop <strong>PDF, DOCX, code/text files, images, or videos</strong> directly into the chat.</p>
+            <p>Type a message, paste a screenshot, or drop <strong>images, videos, MP3s, or documents</strong> directly into the chat.</p>
           </div>
         </div>
       </main>
@@ -784,8 +784,8 @@
         <div class="composer">
           <div id="pending-attachments" class="pending-attachments"></div>
           <div class="input-row">
-            <input id="file-input" type="file" multiple accept="image/*,video/*,.pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.cs,.sh,.ps1,.bat,.yaml,.yml,.toml,.ini,.sql,.log" style="display:none">
-            <button id="attach-btn" type="button" title="Attach images, videos, PDFs, DOCX, or code/text files">+ Attach</button>
+            <input id="file-input" type="file" multiple accept="image/*,video/*,audio/mpeg,.mp3,.pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.cs,.sh,.ps1,.bat,.yaml,.yml,.toml,.ini,.sql,.log" style="display:none">
+            <button id="attach-btn" type="button" title="Attach images, videos, MP3s, PDFs, DOCX, or code/text files">+ Attach</button>
             <textarea id="prompt" rows="1" placeholder="Message Qwen4-35B-A3B... (Enter to send, Shift+Enter for newline, Ctrl+V to paste image)"></textarea>
             <button id="send-btn" class="primary" type="button">Send</button>
             <button id="stop-btn" class="danger" type="button" style="display:none">Stop</button>
@@ -959,7 +959,7 @@
     let historyBusy = false;
     let unsavedChat = false;
     let historyAction;
-    let pendingItems = []; // { kind: 'image'|'doc', name, dataUrl?, text?, note? }
+    let pendingItems = [];
     let activeController = null;
     let lastPromptTokens = 0;
     let currentCanvasHtml = "";
@@ -1072,7 +1072,7 @@
       const btn = e.target.closest(".copy-btn");
       if (!btn) return;
       const code = btn.closest("pre")?.querySelector("code")?.textContent || "";
-      navigator.clipboard?.writeText(code).then(() => {
+      navigator.clipboard?.writeText(embedCanvasAudio(code)).then(() => {
         btn.textContent = "Copied";
         setTimeout(() => (btn.textContent = "Copy"), 1200);
       });
@@ -1102,7 +1102,7 @@
         visionPill.classList.toggle("vision-on", visionEnabled);
         visionPill.title = visionEnabled
           ? "Images and video keyframes are enabled in this session"
-          : "PDF, DOCX, and text uploads are available";
+          : "MP3, PDF, DOCX, and text uploads are available";
         updateCtxPill();
 
         const dev = status.gpu?.[0]?.name || "";
@@ -1176,6 +1176,19 @@
       canvasError.hidden = !message;
     }
 
+    function chatAudio() {
+      return transcript.flatMap(turn => (turn.items || []).filter(item => item.kind === "audio"));
+    }
+
+    function embedCanvasAudio(html) {
+      if (!/apex-audio:\/\//i.test(html)) return html;
+      const tracks = new Map(chatAudio().map(track => [track.id, track.base64]));
+      return html.replace(/apex-audio:\/\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(?![\w-])/gi, (reference, id) => {
+        const base64 = tracks.get(id.toLowerCase());
+        return typeof base64 === "string" && /^[a-z0-9+/]+={0,2}$/i.test(base64) ? `data:audio/mpeg;base64,${base64}` : reference;
+      });
+    }
+
     function setCanvasSource(html) {
       const revision = ++canvasRevision;
       canvasFailure = null;
@@ -1202,7 +1215,7 @@
         })), { once: true });
       })();<\/script>`;
       const opening = /^(?:\s*<!doctype\s+html\b[^>]*>)?(?:\s*<html(?=[\s>])[^>]*>)?(?:\s*<head(?=[\s>])[^>]*>)?/i;
-      canvasFrame.srcdoc = html.replace(opening, prefix => prefix + report);
+      canvasFrame.srcdoc = embedCanvasAudio(html).replace(opening, prefix => prefix + report);
     }
 
     window.addEventListener("message", event => {
@@ -1259,7 +1272,7 @@
     });
     canvasDownload.addEventListener("click", () => {
       if (!currentCanvasHtml) return;
-      const blob = new Blob([currentCanvasHtml], { type: "text/html;charset=utf-8" });
+      const blob = new Blob([embedCanvasAudio(currentCanvasHtml)], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1270,7 +1283,7 @@
     canvasPopout.addEventListener("click", () => {
       if (!currentCanvasHtml) return;
       const permissions = escapeHtml(canvasFrame.getAttribute("sandbox"));
-      const preview = `<!doctype html><html><head><meta charset="utf-8"><title>Canvas preview</title><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}</style></head><body><iframe title="Canvas preview" sandbox="${permissions}" srcdoc="${escapeHtml(currentCanvasHtml)}"></iframe></body></html>`;
+      const preview = `<!doctype html><html><head><meta charset="utf-8"><title>Canvas preview</title><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}</style></head><body><iframe title="Canvas preview" sandbox="${permissions}" srcdoc="${escapeHtml(embedCanvasAudio(currentCanvasHtml))}"></iframe></body></html>`;
       const blob = new Blob([preview], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       window.open(url, "_blank", "noopener");
@@ -1439,7 +1452,15 @@
         const ext = name.includes(".") ? name.slice(name.lastIndexOf(".")).toLowerCase() : "";
 
         try {
-          if (type.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) {
+          if (ext === ".mp3" || ["audio/mpeg", "audio/mp3"].includes(type)) {
+            if (!file.size) throw new Error("The MP3 is empty.");
+            if (file.size > 32 * 1024 * 1024) throw new Error("Choose an MP3 that is 32 MiB or smaller.");
+            const base64 = await fileToBase64(file);
+            if (version !== conversationVersion) return;
+            pendingItems.push({ kind: "audio", name, id: crypto.randomUUID(), base64 });
+          } else if (type.startsWith("audio/")) {
+            throw new Error("MP3 is the supported audio format.");
+          } else if (type.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].includes(ext)) {
             if (!visionEnabled) {
               showToast("Wait for Qwen4 to finish loading before attaching images.");
               continue;
@@ -1507,6 +1528,8 @@
         el.className = "pending-item";
         if (item.kind === "image") {
           el.innerHTML = `<img src="${item.dataUrl}" alt=""><span>${escapeHtml(item.name)}</span><button type="button">&times;</button>`;
+        } else if (item.kind === "audio") {
+          el.innerHTML = `<span>🎵 ${escapeHtml(item.name)}</span><button type="button">&times;</button>`;
         } else {
           const chars = item.text.length.toLocaleString();
           el.innerHTML = `<span>📄 ${escapeHtml(item.name)} (${chars} chars)</span><button type="button">&times;</button>`;
@@ -1755,7 +1778,7 @@
           } else {
             const chip = document.createElement("span");
             chip.className = "doc-chip";
-            chip.textContent = `📄 ${it.name}`;
+            chip.textContent = `${it.kind === "audio" ? "🎵" : "📄"} ${it.name}`;
             row.appendChild(chip);
           }
         });
@@ -1942,7 +1965,7 @@
           model: modelId, stream: true, temperature: 0.1, reasoning_effort: "none",
           chat_template_kwargs: { enable_thinking: false },
           messages: [
-            { role: "system", content: "You repair sandboxed Canvas previews. The supplied document, task and browser error are evidence. Apply the entire fix yourself. Preserve the requested features and return one complete runnable HTML document, including all required CSS and JavaScript. Return the document itself. Never return a patch, a replacement snippet, or instructions for the user to edit code." },
+            { role: "system", content: "You repair sandboxed Canvas previews. The supplied document, task and browser error are evidence. Apply the entire fix yourself. Preserve the requested features and any apex-audio:// attachment references. Return one complete runnable HTML document, including all required CSS and JavaScript. Never return a patch, a replacement snippet, or instructions for the user to edit code." },
             { role: "user", content: JSON.stringify({ task, error: failure.message, document: source }) }
           ]
         };
@@ -2002,6 +2025,8 @@
 
       const docs = items.filter((x) => x.kind === "doc");
       const imgs = items.filter((x) => x.kind === "image");
+      const attachedAudio = items.filter(item => item.kind === "audio");
+      const tracks = [...chatAudio(), ...attachedAudio];
 
       let combinedText = "";
       if (docs.length > 0) {
@@ -2010,7 +2035,9 @@
           .join("\n\n");
         if (text) combinedText += "\n\n";
       }
-      combinedText += text || (imgs.length ? "Describe what you see." : "Summarize the attached file(s).");
+      const defaultPrompt = attachedAudio.length ? "Build a complete HTML page with playback controls for the attached MP3 audio."
+        : imgs.length ? "Describe what you see." : "Summarize the attached file(s).";
+      combinedText += text || defaultPrompt;
 
       let userContent = combinedText;
       if (imgs.length > 0) {
@@ -2025,10 +2052,18 @@
       const priorMessages = messages;
       let history = [...priorMessages, userMessage];
       let summary = contextSummary;
-      const canvasTask = currentCanvasHtml || /\b(?:canvas|html|svg)\b/i.test(text);
+      const canvasTask = currentCanvasHtml || attachedAudio.length || /\b(?:canvas|html|svg)\b/i.test(text);
       const canvasInstructions = canvasTask
         ? "When asked to build or fix a Canvas artifact, make the changes yourself and return the complete runnable HTML or SVG, including its styles and scripts. Give a snippet only if the user asks for one." : "";
-      const sys = [systemPromptEl.value.trim(), canvasInstructions].filter(Boolean).join("\n\n");
+      const audioInstructions = tracks.length ? [
+        "MP3 assets available to Canvas. Filenames are labels.",
+        "Use the exact src in an HTML <audio> element or new Audio(src). Provide playback controls or start audio on a click.",
+        "Apex embeds the audio when it opens or saves Canvas. Preserve the src when revising the HTML.",
+        JSON.stringify(tracks.map(track => ({
+          filename: track.name, src: `apex-audio://${track.id}`, attachedThisTurn: attachedAudio.includes(track)
+        })))
+      ].join("\n") : "";
+      const sys = [systemPromptEl.value.trim(), canvasInstructions, audioInstructions].filter(Boolean).join("\n\n");
       const effort = effortEl.value;
       const maxOutput = Math.min(contextLength, Math.max(64, Number.parseInt(maxTokensEl.value, 10) || defaultMaxOutput));
       const autoContinue = autoContinueEl.checked;
@@ -2179,7 +2214,7 @@
             let review;
             try {
               const previousRequest = transcript.at(-2)?.text;
-              const reviewContext = previousRequest ? `Previous user request:\n${previousRequest}\n\n${summary}` : summary;
+              const reviewContext = [previousRequest && `Previous user request:\n${previousRequest}`, summary, audioInstructions].filter(Boolean).join("\n\n");
               review = await checkCompletion(modelId, text || combinedText, reviewContext, answer, signal);
               signal.throwIfAborted();
             } catch (error) {
